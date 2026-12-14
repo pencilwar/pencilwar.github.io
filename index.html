@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>PencilDuel</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #242424;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+<script>
+/* pencil-audio-unlock: Safari/iOS Web Audio unlock.
+   Godot resumes its AudioContext from the engine main loop, i.e. NOT
+   synchronously inside the DOM user-gesture handler. Chrome accepts that
+   (sticky activation), Safari does not: the context stays suspended and
+   the game is silent. So capture every AudioContext the engine creates
+   and resume it synchronously inside pointer/touch/key handlers, playing
+   a 1-sample silent buffer in the same gesture (the iOS unlock ritual).
+   Also, on iOS the Ring/Silent switch mutes Web Audio (ambient session)
+   but not media elements: navigator.audioSession.type='playback' moves
+   Web Audio to the media channel, with a looping silent <audio> element
+   as the legacy fallback for older iOS. Keep in sync with the copy in
+   export_presets.cfg (html/head_include) and make_web_pages.py. */
+(function () {
+	'use strict';
+	var contexts = [];
+	var OrigAC = window.AudioContext || window.webkitAudioContext;
+	if (OrigAC && !window.__pencilAudioUnlock) {
+		window.__pencilAudioUnlock = true;
+		var WrappedAC = function () {
+			var ctx = new (Function.prototype.bind.apply(
+				OrigAC, [null].concat(Array.prototype.slice.call(arguments))))();
+			contexts.push(ctx);
+			return ctx;
+		};
+		WrappedAC.prototype = OrigAC.prototype;
+		window.AudioContext = WrappedAC;
+		if (window.webkitAudioContext) {
+			window.webkitAudioContext = WrappedAC;
+		}
+	}
+	var ua = navigator.userAgent || '';
+	var isIOS = /iPhone|iPad|iPod/.test(ua)
+		|| (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+	var isSafari = /Apple/.test(navigator.vendor || '');
+	var silentElement = null;
+	function setPlaybackSession() {
+		if (!isSafari) {
+			return;
+		}
+		try {
+			if (navigator.audioSession) {
+				navigator.audioSession.type = 'playback';
+			}
+		} catch (e) { /* older Safari: silent element fallback below */ }
+	}
+	function startSilentElement() {
+		if (!isIOS || silentElement) {
+			return;
+		}
+		try {
+			/* 1s of 8-bit mono silence (128 = zero level), built at
+			   runtime so no large data URI is needed. Looping a media
+			   element holds the playback audio session on old iOS. */
+			var rate = 8000;
+			var bytes = new Uint8Array(44 + rate);
+			var view = new DataView(bytes.buffer);
+			var writeStr = function (off, s) {
+				for (var i = 0; i < s.length; i++) {
+					bytes[off + i] = s.charCodeAt(i);
+				}
+			};
+			writeStr(0, 'RIFF');
+			view.setUint32(4, 36 + rate, true);
+			writeStr(8, 'WAVEfmt ');
+			view.setUint32(16, 16, true);
+			view.setUint16(20, 1, true);
+			view.setUint16(22, 1, true);
+			view.setUint32(24, rate, true);
+			view.setUint32(28, rate, true);
+			view.setUint16(32, 1, true);
+			view.setUint16(34, 8, true);
+			writeStr(36, 'data');
+			view.setUint32(40, rate, true);
+			bytes.fill(128, 44);
+			silentElement = document.createElement('audio');
+			silentElement.loop = true;
+			silentElement.setAttribute('playsinline', '');
+			silentElement.src = URL.createObjectURL(
+				new Blob([bytes], { type: 'audio/wav' }));
+			var p = silentElement.play();
+			if (p && p.catch) {
+				p.catch(function () { silentElement = null; });
+			}
+		} catch (e) {
+			silentElement = null;
+		}
+	}
+	function unlock() {
+		setPlaybackSession();
+		startSilentElement();
+		for (var i = 0; i < contexts.length; i++) {
+			var ctx = contexts[i];
+			if (ctx.state === 'running') {
+				continue;
+			}
+			try {
+				var p = ctx.resume();
+				if (p && p.catch) {
+					p.catch(function () {});
+				}
+				var source = ctx.createBufferSource();
+				source.buffer = ctx.createBuffer(1, 1, 22050);
+				source.connect(ctx.destination);
+				source.start(0);
+			} catch (e) { /* retry on the next gesture */ }
+		}
+	}
+	setPlaybackSession();
+	['pointerdown', 'touchend', 'mousedown', 'click', 'keydown'].forEach(
+		function (type) {
+			window.addEventListener(type, unlock,
+				{ capture: true, passive: true });
+		});
+	document.addEventListener('visibilitychange', function () {
+		if (!document.hidden) {
+			unlock();
+		}
+	});
+	window.addEventListener('pageshow', unlock);
+}());
+</script>
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<script>
+// GitHub web upload limit (25MB) workaround: index.wasm / index.pck are split
+// into .part1/.part2 files; reassemble them here before the engine loads.
+// cache:'no-cache' forces revalidation so an updated build is not masked
+// by the browser HTTP cache (GitHub Pages sends max-age=600).
+(function () {
+	const origFetch = window.fetch.bind(window);
+	const splitFiles = {
+		'index.wasm': ['index.wasm.part1', 'index.wasm.part2'],
+		'index.pck': ['index.pck.part1', 'index.pck.part2'],
+	};
+	window.fetch = async function (input, init) {
+		const url = typeof input === 'string' ? input : input.url;
+		const name = url.split('/').pop().split('?')[0];
+		if (!splitFiles[name]) {
+			return origFetch(input, init);
+		}
+		const buffers = [];
+		let total = 0;
+		for (const part of splitFiles[name]) {
+			const response = await origFetch(part, { cache: 'no-cache' });
+			if (!response.ok) {
+				throw new Error('Failed loading file ' + part);
+			}
+			const buffer = await response.arrayBuffer();
+			buffers.push(buffer);
+			total += buffer.byteLength;
+		}
+		const joined = new Uint8Array(total);
+		let offset = 0;
+		for (const buffer of buffers) {
+			joined.set(new Uint8Array(buffer), offset);
+			offset += buffer.byteLength;
+		}
+		return new Response(joined, {
+			headers: {
+				'Content-Type': name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream',
+				'Content-Length': String(total),
+			},
+		});
+	};
+}());
+</script>
+		<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":true,"fileSizes":{"index.pck":34481264,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+
