@@ -92,6 +92,8 @@ body {
 		</style>
 		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
 <link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+<!-- pencil-viewport-override: Godot default shell viewport has user-scalable=no, which makes iOS Safari refuse to show the software keyboard for the experimental virtual keyboard (name input). This later viewport meta wins. Keep in sync with make_web_pages.py. -->
+<meta name="viewport" content="width=device-width, user-scalable=yes, initial-scale=1.0">
 <script>
 /* pencil-audio-unlock: Safari/iOS Web Audio unlock.
    Godot resumes its AudioContext from the engine main loop, i.e. NOT
